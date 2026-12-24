@@ -202,6 +202,12 @@ REWRITES = {
         "的 3D 点云可以用鼠标环视、滚轮缩放，也能右键平移。实时会话里的 VR 全屏要借头显浏览器，"
         "打开 WebXR 地址后页面上会出现「进入 VR」按钮。"
     ),
+    "前端按职责切四块": (
+        "前端按职责切四块。features 承载 9 条路由，只读 store、只提交 action。"
+        "store 用 zustand 做状态容器，会话状态机与编排草稿都在里面。"
+        "api 是后端的唯一出口，契约先行；现在先用演示数据，接后端后换成真实数据。"
+        "设计系统由 Primitives、Icons 和 AppShell 组成。"
+    ),
     "登录模块登录方式用的是邮箱": (
         "登录用邮箱加密码，密码不少于 8 位。页面上还列了三个演示账号，点一下自动填好，"
         "密码统一是 somna2026：来访者周航（ISI 17、PSQI 12）、治疗师顾清和、来访者苏雯。"
@@ -405,6 +411,18 @@ def build() -> Path:
 
     # ── 文字处理：按批注改写、删中英文空格
     stats = apply_text_pass(doc)
+
+    # 批注 17：创新点讲完，补一段话把平台描述一下
+    _p = doc.add_paragraph()
+    _p.alignment = WD_ALIGN_PARAGRAPH.JUSTIFY
+    _run = _p.add_run(
+        "静眠面向治疗师与机构：内容库提供音乐与VR场景，编排器把它们排成若干段处方，"
+        "实时会话把处方下发到头显并记录过程，报告把每次会话沉淀成可复看的数据，"
+        "供下一次编排参考。"
+    )
+    _run.font.size = Pt(12)
+    _run.font.name = "宋体"
+    _run._element.rPr.rFonts.set(qn("w:eastAsia"), "宋体")
     print("  改写 %(rewritten)d 段，删除 %(deleted)d 段，清空格 %(spaced)d 段" % stats)
 
     OUT.mkdir(parents=True, exist_ok=True)
