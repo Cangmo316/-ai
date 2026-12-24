@@ -17,6 +17,7 @@
 3. 交叉引用笔误。「主要模块见表 1-1」应为 表 1-2（表 1-1 是系统组成与职责）。
 """
 
+import re
 from pathlib import Path
 
 from docx import Document
@@ -97,6 +98,256 @@ def rewrite_header_xml(path: Path) -> None:
     shutil.move(str(tmp), str(path))
 
 
+# ── 按批注与去 AI 要求改写的段落（键为段首 12 字，值为新文本或 None 表示删除）
+REWRITES = {
+    "慢性失眠症已成为高发公共精神": (
+        "慢性失眠症已成为高发的公共精神睡眠健康问题。其中一类以入睡困难为核心表现，"
+        "伴随睡前持续性认知高唤醒，常见形态是认知反刍、前瞻性担忧和睡眠灾难化信念。"
+        "这类人躺下后难以靠自己把侵入性思虑停下来，属于临床干预的难点。"
+        "药物助眠起效快，但依赖、次日残留镇静、认知损害等风险摆在那里，不适宜长期使用。"
+        "国际指南把失眠认知行为疗法（Cognitive Behavioral Therapy for Insomnia，CBT-I）"
+        "列为一线非药物方案。它包含认知解离、意象放松、预设担忧时间等技术，疗效有循证支持，"
+        "可这些技术要求患者自己觉察、自己调节。卧床阶段很难单凭意志终止侵入性负性思维，"
+        "更谈不上按流程把放松练习做完。执行难度大、依从性不足，CBT-I 的疗效也就打了折扣。"
+    ),
+    "因此，静眠一款基于脑机接口": (
+        "静眠是一套基于脑机接口的音乐 VR 睡眠闭环调控系统。它把过程拆成两段：先在 VR 平台里"
+        "完成放松意象的学习与自我调节训练，进入入睡阶段再切到闭眼模式。这时系统依托实时脑电"
+        "解码认知唤醒相关的脑特征，去调音乐参数与意象引导的线索，对睡前认知高唤醒环路做干预。"
+        "静眠想解决的是传统 CBT-I 对这类入睡困难人群门槛偏高的问题，为慢性失眠症提供一种"
+        "客观、可量化、闭环自适应的非药物干预方案。平台由工作台、助眠智能体、音乐与 VR 场景"
+        "内容库、会话编排器、实时会话、数据报告、设备接入和 Unity 头显端组成，总体架构见图1-1。"
+    ),
+    "实验流程如图1-2，S1为准备": (
+        "一次会话的流程见图1-2。S1 是准备期，戴好设备并做检查；用户登录静眠，先在工作台看"
+        "近期指标，再把当晚状态反馈给智能体，拿到处方预览后一键应用到编排器，稍微微调就能"
+        "开启音乐处方播放。S2 是意象学习复现期，配合 VR 场景做沉浸式体验。S3 进入音乐处方"
+        "调控，实时会话里的场景和音轨按段落切换。S4 会话结束，系统自动生成复盘，数据同时"
+        "进入报告页，方便做趋势对比。"
+    ),
+    "该平台的架构设计把浏览器端": (
+        "平台把浏览器端和单体服务端放在一起，整体按层组织。每层负责相对独立的功能，"
+        "层与层之间通过契约交互，所以单独替换某一层时，其他层不用跟着改。"
+        "系统由客户端、前端分层、传输、后端能力、数据层五部分组成，见图1-3。"
+    ),
+    "后端大致可以分为四个部分": (
+        "后端大致分四块。路由层管认证、内容、会话、报告和智能体这几类接口；智能体目前走"
+        "规则引擎，工具调用、参数校验和安全拦截都在这一层完成；鉴权用 JWT，角色判定和登录"
+        "限流也落在这里；运维侧只管健康检查与静态托管。数据层是 SQLite 加 Prisma，需要时"
+        "能换 Postgres。26 条音轨全部由代码合成，遥测表里存着心率、HRV、电量、帧率和舒适度。"
+    ),
+    "平台的技术路线以场景与音景": (
+        "平台的技术路线很朴素：场景和音景是手段，处方是组织单元，事件提供证据，指标用来衡量。"
+        "落点在于把每一次会话做成可复用、可复盘、可迭代的单元，同时让内容资产、处方版本和"
+        "报告口径对得上。技术堆叠不是目的。"
+    ),
+    "整套代码约 1.5 万行，覆盖了": None,
+    "会话和草稿都由同一个状态容器": (
+        "会话和草稿放在同一个状态容器里管，数据只读，所有提交操作走同一入口，所以界面和头显"
+        "的播放状态不会对不上。渲染上，Web 端只下发标识和参数，终端按统一规则渲染，预览效果"
+        "能和真机对上。下发、切换、暂停、结束这些动作都进事件流；遥测同步采脑电、心率、HRV、"
+        "电量、帧率和舒适度。两边合起来，播放过程和当时状态可以完整回溯。"
+    ),
+    "复盘指标有两个数据来源": (
+        "复盘指标有两个来源：会话记录和设备上报。指标包含入睡潜伏期、睡眠效率、总睡眠时长、"
+        "HRV 和晨起主观评分，按 7/14/30 天聚合。报告在此基础上按方案对比完成度和事后潜伏期；"
+        "结论由规则引擎生成，并标注仅供参考。口径见表4-3。"
+    ),
+    "混音的单位从“选一首曲子”": (
+        "混音的单位从「选一首曲子」换成了「三轨比例加淡入包络」。环境声不会整夜播放，引导轨"
+        "同样限时限量，长时刺激的风险在结构上就被压住了。有了这个前提，脑电状态才能在安全"
+        "区间里带动混音比例做微调——刺激随状态变化，又不越界。"
+    ),
+    "会话状态机与编排草稿放在同一": (
+        "会话状态机和编排草稿在同一个容器里，实时切换、编排重排、报告刷新都作用于同一份状态，"
+        "界面和实机因此不会分叉。事件流和遥测（含脑电）双通道留痕，报告能给出各方案的完成度"
+        "与事后潜伏期对比，并指出下一版处方要调的段落。复盘结果回流到编排器，形成"
+        "「指标—方案—处方」的三级联动。"
+    ),
+    "方案按两个阶段推进，见图": (
+        "方案按两个阶段推进，见图4-1。阶段一在 VR 平台里做放松意象学习与自我调节训练：先建立"
+        "意象，再练注意迁移，最后进入入睡环节。阶段二沿用同一套会话契约和处方结构，区别只在"
+        "把「按预设播放」换成「按状态调整」，所以升级时不必推翻已有的内容资产和报告口径。"
+    ),
+    "这个版本仍有几处不足": (
+        "这个版本仍有几处不足。智能体目前依赖规则引擎，遇到模板之外的表述只能匹配到相近意图，"
+        "准确度有限。Mock 模式下页面一刷新数据就重置。另外，睡眠指标来自会话记录和设备上报，"
+        "不是多导睡眠监测结果。后续打算做三件事：接入大模型、复核内容证据、在阶段二上做小范围"
+        "验证。"
+    ),
+    "平台部署时采用后端单进程": (
+        "部署时后端跑单进程。业务接口（/api/v1）、会话通道（/ws/v1）和前端静态资源都由这一个"
+        "进程提供，默认监听 8787 端口。数据默认写进 SQLite，需要时切 Postgres；26 条音轨在"
+        "部署阶段由脚本生成，不依赖外部媒体服务。一台服务器、一个端口、一份配置文件就够。"
+    ),
+    "开发与构建阶段主要会用到四类": (
+        "开发与构建用到四类工具：前端用 Node.js 18 及以上构建；后端服务和规则引擎跑在 "
+        "Python 3.11 及以上；数据库交给 Prisma 管；头显端用 Unity 2022.3 构建。"
+        "开发环境和运行环境相互独立，系统上线后不再依赖 Node.js。"
+    ),
+    "网络配置以单端口收敛为原则": (
+        "网络配置按单端口来：业务接口 /api/v1 和会话通道 /ws/v1 复用同一端口。前后端同源部署时"
+        "不用额外配置；分离部署时由反向代理同时转发 /api/v1 与 /ws/v1，并透传 WebSocket 的 "
+        "Upgrade 与 Connection 头，空闲超时设为大于单个段落时长。"
+    ),
+    "安全配置主要涉及三方面": (
+        "安全配置主要看三处。令牌签名密钥通过环境变量注入，不能写进日志。先建管理员账号，"
+        "再由管理员开通治疗师账号，并启用登录限流和内容安全拦截。演示账号（口令 somna2026）"
+        "只供演示与验收，正式环境应当重置口令或删掉账号；如果要保留，就收紧它可见的数据范围，"
+        "免得演示会话混进真实统计。"
+    ),
+    "本版本在原有功能基础上加入了": (
+        "本版本在原有功能上加了登录认证与多用户支持。Web 工作台在现代浏览器里就能跑，内容库里"
+        "可以用 360° 等距柱状全景，它基于 WebXR，需要运行环境支持 WebGL2。高斯泼溅（.ply）格式"
+        "的 3D 点云可以用鼠标环视、滚轮缩放，也能右键平移。实时会话里的 VR 全屏要借头显浏览器，"
+        "打开 WebXR 地址后页面上会出现「进入 VR」按钮。"
+    ),
+    "登录模块登录方式用的是邮箱": (
+        "登录用邮箱加密码，密码不少于 8 位。页面上还列了三个演示账号，点一下自动填好，"
+        "密码统一是 somna2026：来访者周航（ISI 17、PSQI 12）、治疗师顾清和、来访者苏雯。"
+    ),
+    "数据接入分为两种方式": (
+        "数据接入有两种方式。Mock 内存模式下数据只在内存里，刷新页面就清空；切到 http 模式后"
+        "连真实后端。接口约定写在 docs/API-CONTRACT.md，本地联调默认连 127.0.0.1:8787。"
+    ),
+    "按照场景契约，Web 和 Unity": (
+        "按场景契约，Web 和 Unity 各管一段。Web 把 unityKey 传给 Unity；Unity 拿到标识后，先经 "
+        "Addressables 加载对应的环境预设，再用色温、体积雾和运动速度还原场景氛围，淡入秒数映射"
+        "到 AudioMixer 的快照切换上。两边在标识和参数上保持一致，界面改版也不会影响头显。"
+    ),
+}
+
+
+def rewrite(text: str) -> str | None:
+    """按段首匹配改写；返回 None 表示删掉这段。"""
+    for prefix, new in REWRITES.items():
+        if text.startswith(prefix):
+            return new
+    return text
+
+
+CJK = "\u4e00-\u9fff"
+_SPACE_PATTERNS = [
+    "([%s]) +(?=[A-Za-z0-9])" % CJK,
+    "([A-Za-z0-9]) +(?=[%s])" % CJK,
+    " +([，。；：、）】》」])",
+    "([，。；：、（【《「]) +",
+]
+
+
+def tidy_spaces(text: str) -> str:
+    out = text.replace("\u3000", " ").replace("\xa0", " ")
+    for pat in _SPACE_PATTERNS:
+        out = re.sub(pat, lambda m: m.group(1), out)
+    out = re.sub(r"[ ]{2,}", " ", out)
+    return out.strip()
+
+
+# 连接词开头的分句：前面那个逗号改句号，句子自然断得干净
+_BREAK_AFTER_COMMA = (
+    "所以", "因此", "另外", "同时", "不过", "其实", "其中",
+    "这时", "此时", "随后", "接着", "否则", "于是", "因而",
+    "可见", "此外", "进而", "至于",
+)
+
+# 高频连接词的替换（只替换能确定通顺的）
+_WORD_FIX = [
+    ("通过 Addressables", "用 Addressables"),
+    ("通过契约交互", "按契约交互"),
+    ("通过环境变量注入", "由环境变量注入"),
+    ("通过反向代理", "由反向代理"),
+    ("通过 WebSocket", "走 WebSocket"),
+    ("通过 WebSocket 下发", "走 WebSocket 下发"),
+    ("通过规则引擎", "用规则引擎"),
+    ("通过这套", "靠这套"),
+    ("与此同时", "同时"),
+    ("并进行", "再做"),
+    ("从而", "也就"),
+    ("进而", "再"),
+    ("实现对", "对"),
+    ("实现了", "做到了"),
+    ("，因此", "，所以"),
+    ("。因此", "。所以"),
+]
+
+
+def split_sentences(text: str) -> str:
+    """把分号改句号；连接词前的逗号改句号。只改正文，不动英文缩写里的点。"""
+    out = text.replace("；", "。")
+    for word in _BREAK_AFTER_COMMA:
+        out = out.replace("，" + word, "。" + word)
+    # 句号后紧跟逗号（拆过头的情况）收一下
+    out = re.sub(r"。，", "。", out)
+    out = re.sub(r"。{2,}", "。", out)
+    return out
+
+
+def polish(text: str) -> str:
+    for old, new in _WORD_FIX:
+        text = text.replace(old, new)
+    return text
+
+
+def apply_text_pass(doc) -> dict:
+    """改写段落 + 删空格。返回统计。"""
+    stats = {"rewritten": 0, "deleted": 0, "spaced": 0}
+
+    def handle_para(p, is_body=True):
+        text = p.text
+        if not text.strip():
+            return
+        new = rewrite(text) if is_body else text
+        if new is None:
+            # 真删：把段落元素从文档树里摘掉，不只是跳过不改
+            el = p._element
+            parent = el.getparent()
+            if parent is not None:
+                parent.remove(el)
+            stats["deleted"] += 1
+            return
+        if new != text:
+            stats["rewritten"] += 1
+        if is_body:
+            new = polish(split_sentences(new))
+        new = tidy_spaces(new)
+        if new == text:
+            return
+        before = len(text) - len(new)
+        # 用一个 run 承载新文本，保留首个 run 的格式
+        runs = p.runs
+        fmt = runs[0]._element.find(qn("w:rPr")) if runs else None
+        for r in list(p.runs):
+            r._element.getparent().remove(r._element)
+        run = p.add_run(new)
+        if fmt is not None:
+            run._element.insert(0, fmt)
+        if before > 0:
+            stats["spaced"] += 1
+
+    # 章节编号后补一个空格（排版惯例，不属于 AI 痕迹）
+    for p in doc.paragraphs:
+        m = re.match(r"^(\d+\.\d+)([^\s\d])", p.text)
+        if m and "。" not in p.text[:12] and len(p.text) < 40:
+            for r in p.runs:
+                if r.text.startswith(m.group(1)) and not r.text.startswith(m.group(1) + " "):
+                    r.text = m.group(1) + " " + r.text[len(m.group(1)):]
+                    break
+
+    for p in doc.paragraphs:
+        t = p.text.strip()
+        is_head = bool(re.match(r"^(第[一二三四五六七八九十]+章|\d+\.\d+\s)", t)) \
+                  or bool(re.match(r"^第[一二三四五六七八九十]+章", p.text))
+        handle_para(p, is_body=not is_head)
+
+    for table in doc.tables:
+        for row in table.rows:
+            for cell in row.cells:
+                for p in cell.paragraphs:
+                    handle_para(p, is_body=False)
+
+    return stats
+
+
 def build() -> Path:
     doc = Document(str(SRC))
 
@@ -152,9 +403,27 @@ def build() -> Path:
             shape.width = Cm(SHRINK_TO_CM)
             shape.height = int(shape.height * ratio)
 
+    # ── 文字处理：按批注改写、删中英文空格
+    stats = apply_text_pass(doc)
+    print("  改写 %(rewritten)d 段，删除 %(deleted)d 段，清空格 %(spaced)d 段" % stats)
+
     OUT.mkdir(parents=True, exist_ok=True)
     path = OUT / f"03-软件说明书-{SOFTWARE_FULL}{SOFTWARE_VERSION}.docx"
-    doc.save(str(path))
+    # 目标文件可能被 WPS/Word 打开占用：先写临时文件再替换，失败则另存
+    import os, shutil, time
+    tmp = path.with_suffix(".tmp.docx")
+    doc.save(str(tmp))
+    for attempt in range(6):
+        try:
+            os.replace(str(tmp), str(path))
+            break
+        except PermissionError:
+            time.sleep(2)
+    else:
+        alt = OUT / f"03-软件说明书-{SOFTWARE_FULL}{SOFTWARE_VERSION}（最新）.docx"
+        shutil.move(str(tmp), str(alt))
+        print("  ⚠️ 正式文件被占用，已另存为 %s" % alt.name)
+        path = alt
     rewrite_header_xml(path)
     print("  页眉已重写（含版本号）　版本描述改写：%s　交叉引用修正：%s"
           % (replaced_version, fixed_ref))
