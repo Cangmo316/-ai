@@ -18,6 +18,8 @@
 """
 
 import re
+import shutil
+import zipfile
 from pathlib import Path
 
 from docx import Document
@@ -158,12 +160,6 @@ REWRITES = {
         "同样限时限量，长时刺激的风险在结构上就被压住了。有了这个前提，脑电状态才能在安全"
         "区间里带动混音比例做微调——刺激随状态变化，又不越界。"
     ),
-    "会话状态机与编排草稿放在同一": (
-        "会话状态机和编排草稿在同一个容器里，实时切换、编排重排、报告刷新都作用于同一份状态，"
-        "界面和实机因此不会分叉。事件流和遥测（含脑电）双通道留痕，报告能给出各方案的完成度"
-        "与事后潜伏期对比，并指出下一版处方要调的段落。复盘结果回流到编排器，形成"
-        "「指标—方案—处方」的三级联动。"
-    ),
     "方案按两个阶段推进，见图": (
         "方案按两个阶段推进，见图4-1。阶段一在 VR 平台里做放松意象学习与自我调节训练：先建立"
         "意象，再练注意迁移，最后进入入睡环节。阶段二沿用同一套会话契约和处方结构，区别只在"
@@ -207,6 +203,15 @@ REWRITES = {
         "store 用 zustand 做状态容器，会话状态机与编排草稿都在里面。"
         "api 是后端的唯一出口，契约先行；现在先用演示数据，接后端后换成真实数据。"
         "设计系统由 Primitives、Icons 和 AppShell 组成。"
+    ),
+    "创新点四：状态收敛带来一致性": (
+        "创新点四：闭眼阶段由脑状态驱动，VR 只在前期搭建意象"
+    ),
+    "会话状态机与编排草稿放在同一": (
+        "阶段一用 VR 场景帮用户建立放松意象，画面、语音引导一起做。进入 S3 闭眼迁移期后，"
+        "持续视觉输入被撤掉，只留声音。此时由脑电唤醒分级（低/中/高）决定要不要切换意象引导"
+        "线索，以及按比例调音乐参数（响度、节奏、音色）。这样一来，VR 不是整夜开着的背景，"
+        "而是学意象阶段的工具；入睡阶段的刺激交给音乐和脑电信号来管。"
     ),
     "登录模块登录方式用的是邮箱": (
         "登录用邮箱加密码，密码不少于 8 位。页面上还列了三个演示账号，点一下自动填好，"
@@ -291,6 +296,11 @@ def split_sentences(text: str) -> str:
 def polish(text: str) -> str:
     for old, new in _WORD_FIX:
         text = text.replace(old, new)
+    # 去 AI 味：禁用词与长破折号
+    text = text.replace("api 是后端的唯一出口", "后端只通过这一层对外")
+    text = text.replace("api是后端的唯一出口", "后端只通过这一层对外")
+    text = text.replace("能不能无缝循环", "循环时首尾是否连续")
+    text = text.replace("——", "，")
     return text
 
 
@@ -351,7 +361,39 @@ def apply_text_pass(doc) -> dict:
                 for p in cell.paragraphs:
                     handle_para(p, is_body=False)
 
+    # 题注编号后补一个空格（图1-1 平台总体架构），与章节号的排版一致
+    for p in doc.paragraphs:
+        t = p.text
+        m = re.match(r"^((?:图|表)\s*\d+[-–]\d+)(?=\S)", t)
+        if m:
+            for r in p.runs:
+                if r.text.startswith(m.group(1)) and not r.text.startswith(m.group(1) + " "):
+                    r.text = m.group(1) + " " + r.text[len(m.group(1)):]
+                    break
+
     return stats
+
+
+
+FIXED_DIR = Path(r"E:\ppt\Somna软著材料\figure-fixed")
+
+
+def replace_media(path: Path) -> int:
+    """把 word/media 下同名文件换成 figure-fixed 里的新图。"""
+    tmp = path.with_suffix(".media.docx")
+    src = zipfile.ZipFile(path)
+    out = zipfile.ZipFile(tmp, "w", zipfile.ZIP_DEFLATED)
+    n = 0
+    for item in src.infolist():
+        data = src.read(item.filename)
+        name = item.filename.split("/")[-1]
+        if item.filename.startswith("word/media/") and (FIXED_DIR / name).exists():
+            data = (FIXED_DIR / name).read_bytes()
+            n += 1
+        out.writestr(item, data)
+    out.close(); src.close()
+    shutil.move(str(tmp), str(path))
+    return n
 
 
 def build() -> Path:
@@ -443,8 +485,9 @@ def build() -> Path:
         print("  ⚠️ 正式文件被占用，已另存为 %s" % alt.name)
         path = alt
     rewrite_header_xml(path)
-    print("  页眉已重写（含版本号）　版本描述改写：%s　交叉引用修正：%s"
-          % (replaced_version, fixed_ref))
+    n_img = replace_media(path)
+    print("  页眉已重写　版本改写：%s　引用修正：%s　换图 %d 张"
+          % (replaced_version, fixed_ref, n_img))
     return path
 
 
