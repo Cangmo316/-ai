@@ -378,6 +378,160 @@ def apply_text_pass(doc) -> dict:
 FIXED_DIR = Path(r"E:\ppt\Somna软著材料\figure-fixed")
 
 
+
+
+def strip_revisions(path: Path) -> int:
+    """清掉格式修订标记（pPrChange/rPrChange/tblPrChange…）与 people.xml。
+    WPS/Word 会把它们渲染成「带格式表格[zls]」这样的气泡，交付件里不该出现。"""
+    from lxml import etree
+    W = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
+
+    tmp = path.with_suffix(".rev.docx")
+    src = zipfile.ZipFile(path)
+    out = zipfile.ZipFile(tmp, "w", zipfile.ZIP_DEFLATED)
+    n = 0
+    for item in src.infolist():
+        name = item.filename
+        if name in ("word/people.xml", "word/peopleExtended.xml"):
+            continue
+        data = src.read(name)
+        if name == "word/_rels/document.xml.rels":
+            root = etree.fromstring(data)
+            for rel in list(root):
+                if rel.get("Target", "").endswith("people.xml"):
+                    root.remove(rel)
+            data = etree.tostring(root, xml_declaration=True, encoding="UTF-8", standalone=True)
+        if name == "[Content_Types].xml":
+            root = etree.fromstring(data)
+            for el in list(root):
+                if "people" in el.get("PartName", ""):
+                    root.remove(el)
+            data = etree.tostring(root, xml_declaration=True, encoding="UTF-8", standalone=True)
+        elif name.startswith("word/") and name.endswith(".xml") and ("document" in name or "header" in name or "footer" in name or "settings" in name):
+            root = etree.fromstring(data)
+            for el in list(root.iter()):
+                local = el.tag.split("}")[-1]
+                if local.endswith("Change") or local in ("trackRevisions", "rsid"):
+                    parent = el.getparent()
+                    if parent is not None:
+                        parent.remove(el)
+                        n += 1
+            data = etree.tostring(root, xml_declaration=True, encoding="UTF-8", standalone=True)
+        out.writestr(item, data)
+    out.close(); src.close()
+    shutil.move(str(tmp), str(path))
+    return n
+
+
+
+def fit_arch_image(path: Path, width_cm: float = 15.2) -> bool:
+    """把图1-3 的显示尺寸改成按新图比例放大：旧显示框是 14.5×9.6（比例 1.51），
+    新图是 2000×1430（比例 1.40），直接换图会被压扁。"""
+    from lxml import etree
+    from PIL import Image as _Image
+
+    namespaces = {
+        "w": "http://schemas.openxmlformats.org/wordprocessingml/2006/main",
+        "r": "http://schemas.openxmlformats.org/officeDocument/2006/relationships",
+        "a": "http://schemas.openxmlformats.org/drawingml/2006/main",
+        "wp": "http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing",
+    }
+    tmp = path.with_suffix(".arch.docx")
+    src = zipfile.ZipFile(path)
+    rels = etree.fromstring(src.read("word/_rels/document.xml.rels"))
+    rmap = {r.get("Id"): r.get("Target") for r in rels}
+    targets = {rid for rid, tgt in rmap.items() if tgt.endswith("image3.png")}
+    if not targets:
+        return False
+
+    img_w, img_h = _Image.open(r"E:\ppt\Somna软著材料\figure-fixed\image3.png").size
+    cx = int(width_cm * 360000)
+    cy = int(cx * img_h / img_w)
+
+    out = zipfile.ZipFile(tmp, "w", zipfile.ZIP_DEFLATED)
+    ok = False
+    for item in src.infolist():
+        data = src.read(item.filename)
+        if item.filename == "word/document.xml":
+            root = etree.fromstring(data)
+            for inline in root.findall(".//wp:inline", namespaces):
+                blips = inline.findall(".//a:blip", namespaces)
+                if not any(b.get("{%s}embed" % namespaces["r"]) in targets for b in blips):
+                    continue
+                ext = inline.find("wp:extent", namespaces)
+                if ext is not None:
+                    ext.set("cx", str(cx)); ext.set("cy", str(cy))
+                for e in inline.findall(".//a:ext", namespaces):
+                    e.set("cx", str(cx)); e.set("cy", str(cy))
+                ok = True
+            data = etree.tostring(root, xml_declaration=True, encoding="UTF-8", standalone=True)
+        out.writestr(item, data)
+    out.close(); src.close()
+    shutil.move(str(tmp), str(path))
+    return ok
+
+
+def strip_comments(path: Path) -> int:
+    """删掉批注：清掉正文里的 commentRangeStart/End、commentReference，
+    并移除 comments.xml 等部件与对应关系。交付件不能带批注框。"""
+    from lxml import etree
+
+    W = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
+    R = "{http://schemas.openxmlformats.org/package/2006/relationships}"
+    CT = "{http://schemas.openxmlformats.org/package/2006/content-types}"
+
+    tmp = path.with_suffix(".clean.docx")
+    src = zipfile.ZipFile(path)
+    out = zipfile.ZipFile(tmp, "w", zipfile.ZIP_DEFLATED)
+    removed_parts = 0
+    removed_marks = 0
+
+    drop = {"word/comments.xml", "word/commentsExtended.xml",
+            "word/commentsIds.xml", "word/commentsExtensible.xml"}
+
+    for item in src.infolist():
+        name = item.filename
+        if name in drop:
+            removed_parts += 1
+            continue
+        data = src.read(name)
+
+        if name.startswith("word/") and name.endswith(".xml") and name != "word/document.xml" or name == "word/document.xml":
+            if name == "word/document.xml" or "header" in name or "footer" in name:
+                root = etree.fromstring(data)
+                for tag in ("commentRangeStart", "commentRangeEnd", "commentReference"):
+                    for el in root.findall(".//" + W + tag):
+                        parent = el.getparent()
+                        # remove the whole run if it holds only the reference
+                        if el.tag.endswith("commentReference") and parent.tag == W + "r":
+                            parent.getparent().remove(parent)
+                        else:
+                            parent.remove(el)
+                        removed_marks += 1
+                data = etree.tostring(root, xml_declaration=True, encoding="UTF-8", standalone=True)
+
+        if name == "word/_rels/document.xml.rels":
+            root = etree.fromstring(data)
+            for rel in list(root):
+                if rel.get("Type", "").endswith("/comments") or "comments" in rel.get("Type", ""):
+                    root.remove(rel)
+                    removed_parts += 1
+            data = etree.tostring(root, xml_declaration=True, encoding="UTF-8", standalone=True)
+
+        if name == "[Content_Types].xml":
+            root = etree.fromstring(data)
+            for el in list(root):
+                if el.get("PartName", "").startswith("/word/comments"):
+                    root.remove(el)
+            data = etree.tostring(root, xml_declaration=True, encoding="UTF-8", standalone=True)
+
+        out.writestr(item, data)
+
+    out.close(); src.close()
+    shutil.move(str(tmp), str(path))
+    return removed_marks
+
+
 def replace_media(path: Path) -> int:
     """把 word/media 下同名文件换成 figure-fixed 里的新图。"""
     tmp = path.with_suffix(".media.docx")
@@ -486,8 +640,11 @@ def build() -> Path:
         path = alt
     rewrite_header_xml(path)
     n_img = replace_media(path)
-    print("  页眉已重写　版本改写：%s　引用修正：%s　换图 %d 张"
-          % (replaced_version, fixed_ref, n_img))
+    n_cmt = strip_comments(path)
+    n_rev = strip_revisions(path)
+    arch_ok = fit_arch_image(path)
+    print("  页眉已重写　版本改写：%s　引用修正：%s　换图 %d 张　清批注 %d 处　清修订 %d 处　图1-3 放大：%s"
+          % (replaced_version, fixed_ref, n_img, n_cmt, n_rev, arch_ok))
     return path
 
 
